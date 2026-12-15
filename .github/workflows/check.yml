@@ -1,0 +1,25 @@
+name: frps
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh test.sh
+      - run: |
+          printf '17000\n\n\n\n\n\ny\n' | sudo sh install.sh install
+          sudo frp verify
+          sudo frp status
+          sudo frp stop
+          sudo frp start
+          sleep 2
+          sudo systemctl is-active frps
+          sudo systemctl is-enabled frps
+          if sudo sh install.sh install </dev/null; then exit 1; fi
+          sudo frp status
+          sudo frp stop
