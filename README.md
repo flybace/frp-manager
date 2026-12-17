@@ -30,8 +30,10 @@ HTTP 和 HTTPS 透传默认关闭。新装时网页面板默认监听服务器�
 
 直接运行 `frp` 打开菜单，完成一项操作后可继续选择。已安装的实例可选「10. 启用网页面板」，再选「9. 检查网页面板」核对 HTTP 响应。面板设置生效前会备份配置，运行中的服务需要确认重启。
 
+已有安装如果客户端使用 `type=https`，可在菜单选择「18. 设置 HTTPS 入口」，输入客户端访问的公网 HTTPS 端口（通常为 443）。工具会保留现有 Token 和其他端口，先用 FRPS 校验新配置，再重启服务。也可执行 `frp https` 完成同一操作。完成后用 `frp info` 核对 `HTTPS 反代入口`，用 `frp verify` 核对配置。
+
 运行新版 `sh install.sh reinstall` 可升级旧版管理器，保留原配置、Token、端口和自启设置。重装失败会尝试恢复旧文件。卸载前需确认，配置和凭据保存在 `/opt/frps-manager.uninstalled.*`。系统发现其他来源的 FRP 安装时会停下，保留原服务和文件。
 
-管理命令为 `frp start|stop|restart|status|log|enable|disable|verify|info|endpoint|panel|panel-on|panel-off|panel-public|panel-local|reinstall|uninstall`。info 会明文显示凭据。配置位于 `/opt/frps-manager/frps.toml`，修改后先 verify 再 restart。服务以 root 运行。
+管理命令为 `frp start|stop|restart|status|log|enable|disable|verify|info|endpoint|https|panel|panel-on|panel-off|panel-public|panel-local|reinstall|uninstall`。info 会明文显示凭据。配置位于 `/opt/frps-manager/frps.toml`，修改后先 verify 再 restart。服务以 root 运行。
 
 本地运行 `sh test.sh` 检查交互配置，可附加官方 frps 可执行文件路径进行 TOML 验证。GitHub Actions 配置了 Ubuntu 安装和启停测试。OpenRC、其他架构和发行版仍需实机验证。

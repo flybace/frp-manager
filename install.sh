@@ -386,6 +386,32 @@ panel_status() {
     fi
 }
 
+configure_https() (
+    old_port=$(config_value vhostHTTPSPort)
+    ask "FRPS HTTPS 透传端口（客户端 type=https 对应，输入 0 关闭）" "${old_port:-443}"
+    port=$answer
+    case "$port" in ''|*[!0-9]*|0[0-9]*) die "请输入非负整数端口" ;; esac
+    [ "$port" -le 65535 ] || die "端口必须在 0 到 65535 之间"
+    candidate=$(mktemp "$base/.frps-https.XXXXXXXX")
+    backup=$(mktemp "$base/frps.toml.before-https.XXXXXXXX")
+    trap 'rm -f "$candidate" "$backup"' EXIT
+    awk '!/^[[:space:]]*vhostHTTPSPort[[:space:]]*=/' "$cfg" > "$candidate"
+    printf 'vhostHTTPSPort = %s\n' "$port" >> "$candidate"
+    "$base/frps" verify -c "$candidate" || die "HTTPS 配置校验失败，现有配置已保留"
+    cp -p "$cfg" "$backup"
+    was_running=no
+    if running; then was_running=yes; service_action stop; fi
+    mv -f "$candidate" "$cfg"
+    if [ "$was_running" = yes ] && { ! service_action start || ! sleep 2 || ! running; }; then
+        cp -p "$backup" "$cfg"
+        service_action start || :
+        die "HTTPS 配置启动失败，已恢复原配置。备份：$backup"
+    fi
+    echo "vhostHTTPSPort 已设置为 $port"
+    echo "配置文件：$cfg"
+    echo "配置备份：$backup"
+    show_connection
+)
 configure_panel() (
     mode=$1
     old_port=$(config_value webServer.port)
@@ -483,6 +509,7 @@ run_action() (
         panel-off) configure_panel off ;;
         panel-public) configure_panel public ;;
         panel-local) configure_panel local ;;
+        https) configure_https ;;
         panel) panel_status ;;
         start|restart|stop|status|enable|disable) service_action "$action" ;;
         log) if [ "$init" = systemd ]; then journalctl -u frps -n 60 --no-pager; else tail -n 60 "$base/frps.log"; fi ;;
@@ -530,7 +557,7 @@ menu() {
                     7) action=info ;; 8) action=endpoint ;; 9) action=panel ;;
                     10) action=panel-on ;; 11) action=panel-off ;; 12) action=enable ;;
                     13) action=disable ;; 14) action=reinstall ;; 15) action=uninstall ;;
-                    16) action=panel-public ;; 17) action=panel-local ;;
+                    16) action=panel-public ;; 17) action=panel-local ;; 18) action=https ;;
                     0) return 0 ;; *) echo "无效选项"; continue ;;
                 esac ;;
         esac
