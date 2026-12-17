@@ -24,12 +24,14 @@ sudo frp
 
 HTTP 和 HTTPS 透传默认关闭。新装时网页面板默认监听服务器的 `127.0.0.1:7500`，输入 `0` 可关闭。在自己的电脑运行 `ssh -N -L 7500:127.0.0.1:7500 user@vps`，再打开 `http://127.0.0.1:7500`。面板有独立的用户名和密码。
 
+要通过服务器公网 IPv4 直接访问，先用菜单 8 设置公网地址，再选 16 切换公网访问。菜单 7 会显示完整的 HTTP 地址。公网模式需要面板用户名和密码，且应在 VPS 防火墙和安全组中把面板 TCP 端口限制为自己的来源 IP，因为 HTTP 登录未加密。菜单 17 可切回本机监听。设置公网地址本身只影响连接说明，不会改变面板的监听方式。
+
 安装器不会修改防火墙或云安全组。按需放行通信端口、HTTP/HTTPS 和客户端实际申请的 TCP/UDP 映射端口。默认未限制映射端口范围。
 
 直接运行 `frp` 打开菜单，完成一项操作后可继续选择。已安装的实例可选「10. 启用网页面板」，再选「9. 检查网页面板」核对 HTTP 响应。面板设置生效前会备份配置，运行中的服务需要确认重启。
 
 运行新版 `sh install.sh reinstall` 可升级旧版管理器，保留原配置、Token、端口和自启设置。重装失败会尝试恢复旧文件。卸载前需确认，配置和凭据保存在 `/opt/frps-manager.uninstalled.*`。系统发现其他来源的 FRP 安装时会停下，保留原服务和文件。
 
-管理命令为 `frp start|stop|restart|status|log|enable|disable|verify|info|endpoint|panel|panel-on|panel-off|reinstall|uninstall`。info 会明文显示凭据。配置位于 `/opt/frps-manager/frps.toml`，修改后先 verify 再 restart。服务以 root 运行。
+管理命令为 `frp start|stop|restart|status|log|enable|disable|verify|info|endpoint|panel|panel-on|panel-off|panel-public|panel-local|reinstall|uninstall`。info 会明文显示凭据。配置位于 `/opt/frps-manager/frps.toml`，修改后先 verify 再 restart。服务以 root 运行。
 
 本地运行 `sh test.sh` 检查交互配置，可附加官方 frps 可执行文件路径进行 TOML 验证。GitHub Actions 配置了 Ubuntu 安装和启停测试。OpenRC、其他架构和发行版仍需实机验证。

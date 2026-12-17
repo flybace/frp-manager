@@ -116,9 +116,34 @@ config_value() {
     ' "$cfg"
 }
 
+read_endpoint() {
+    if [ -s "$base/endpoint" ]; then
+        IFS= read -r configured_endpoint < "$base/endpoint" || :
+        printf '%s' "$configured_endpoint"
+    fi
+}
+
+panel_access() {
+    dashboard=$(config_value webServer.port)
+    [ "${dashboard:-0}" != 0 ] || { echo "网页面板       已关闭"; return; }
+    case "$(config_value webServer.addr)" in
+        '"0.0.0.0"')
+            host=$(read_endpoint)
+            printf '公网 IPv4 面板  http://%s:%s\n' "${host:-<服务器公网IPv4或域名>}" "$dashboard"
+            printf '从公网访问须放行 TCP %s（建议仅允许自己的来源 IP）\n' "$dashboard"
+            ;;
+        ''|'"127.0.0.1"')
+            host=$(read_endpoint)
+            printf '服务器本机面板  http://127.0.0.1:%s\n' "$dashboard"
+            printf '在自己的电脑运行 ssh -N -L %s:127.0.0.1:%s %s@%s\n' "$dashboard" "$dashboard" "${SUDO_USER:-root}" "${host:-<服务器公网IP或域名>}"
+            printf '建立转发后，在自己的浏览器打开 http://127.0.0.1:%s\n' "$dashboard"
+            ;;
+        *) printf '网页面板监听    %s:%s\n' "$(config_value webServer.addr)" "$dashboard" ;;
+    esac
+}
+
 show_connection() {
-    host=
-    if [ -s "$base/endpoint" ]; then IFS= read -r host < "$base/endpoint"; fi
+    host=$(read_endpoint)
     host=${host:-<服务器公网IP或域名>}
     authority=$host
     case "$host" in *:*) authority="[$host]" ;; esac
@@ -131,13 +156,9 @@ show_connection() {
     [ "${hp:-0}" = 0 ] || printf 'HTTP 反代入口   http://%s:%s（按 FRPC 配置的域名访问）\n' "$authority" "$hp"
     [ "${sp:-0}" = 0 ] || printf 'HTTPS 反代入口  https://%s:%s（按 FRPC 配置的域名访问）\n' "$authority" "$sp"
     dashboard=$(config_value webServer.port)
+    panel_access
     if [ "${dashboard:-0}" != 0 ]; then
-        printf '管理面板       http://127.0.0.1:%s（服务器本机）\n' "$dashboard"
         printf '面板用户名     %s\n面板密码       %s\n' "$(config_value webServer.user)" "$(config_value webServer.password)"
-        printf '在自己的电脑运行 ssh -N -L %s:127.0.0.1:%s %s@%s\n' "$dashboard" "$dashboard" "${SUDO_USER:-root}" "$authority"
-        printf '建立转发后，在自己的浏览器打开 http://127.0.0.1:%s\n' "$dashboard"
-    else
-        printf '管理面板       已关闭\n'
     fi
     printf '配置文件       %s\n管理命令       frp\n' "$cfg"
 }
@@ -353,7 +374,7 @@ panel_status() {
         echo "网页面板：关闭"
         return
     fi
-    printf '网页面板：http://127.0.0.1:%s\n' "$dashboard"
+    panel_access
     if ! running; then
         echo "FRPS 未运行，请先启动服务"
     elif has curl; then
@@ -363,14 +384,14 @@ panel_status() {
             *) echo "面板未正常响应，请查看服务日志" ;;
         esac
     fi
-    echo "通过 SSH 本地转发访问，连接信息见「查看连接信息」"
 }
 
 configure_panel() (
     mode=$1
     old_port=$(config_value webServer.port)
     case "$mode:${old_port:-0}" in
-        on:0|off:[1-9]*) ;;
+        on:0|off:[1-9]*|public:[1-9]*|local:[1-9]*) ;;
+        public:0|local:0) die "请先启用网页面板" ;;
         on:*) echo "网页面板已配置"; panel_status; return ;;
         off:0) echo "网页面板已经关闭"; return ;;
     esac
@@ -391,11 +412,32 @@ configure_panel() (
         password=$answer
         printf 'webServer.addr = "127.0.0.1"\nwebServer.port = %s\n' "$panel" >> "$candidate"
         printf 'webServer.user = "%s"\nwebServer.password = "%s"\n' "$(quote "$user")" "$(quote "$password")" >> "$candidate"
-    else
+        awk '!/^[[:space:]]*webServer[[:space:]]*\./' "$cfg" >> "$candidate"
+    elif [ "$mode" = off ]; then
         ask "关闭网页面板？输入 yes 确认" n
         [ "$answer" = yes ] || return 0
+        awk '!/^[[:space:]]*webServer[[:space:]]*\./' "$cfg" >> "$candidate"
+    else
+        addr=127.0.0.1
+        if [ "$mode" = public ]; then
+            host=$(read_endpoint)
+            case "$host" in ''|*:*) die "请先在菜单 8 设置公网 IPv4 或域名" ;; esac
+            for key in webServer.user webServer.password; do
+                case "$(config_value "$key")" in ''|'""'|"''") die "公网访问需要已设置面板用户名和密码" ;; esac
+            done
+            addr=0.0.0.0
+        fi
+        if [ "$(config_value webServer.addr)" = "\"$addr\"" ]; then
+            panel_status
+            return
+        fi
+        if [ "$mode" = public ]; then
+            ask "公网模式使用明文 HTTP，请先限制防火墙来源 IP，输入 yes 确认" n
+            [ "$answer" = yes ] || return 0
+        fi
+        printf 'webServer.addr = "%s"\n' "$addr" >> "$candidate"
+        awk '!/^[[:space:]]*webServer[[:space:]]*\.[[:space:]]*addr[[:space:]]*=/' "$cfg" >> "$candidate"
     fi
-    awk '!/^[[:space:]]*webServer[[:space:]]*\./' "$cfg" >> "$candidate"
     "$base/frps" verify -c "$candidate" || die "新面板配置校验失败，现有配置已保留"
     backup=$(mktemp "$base/frps.toml.before-panel.XXXXXXXX")
     cp -p "$cfg" "$backup"
@@ -421,7 +463,7 @@ configure_panel() (
 run_action() (
     action=$1
     case "$action" in
-        install|reinstall|uninstall|endpoint|panel-on|panel-off)
+        install|reinstall|uninstall|endpoint|panel-on|panel-off|panel-public|panel-local)
             has flock || die "需要 flock（util-linux）"
             exec 9>/run/frps-manager.lock
             flock -n 9 || die "已有 FRPS 管理任务进行中"
@@ -439,6 +481,8 @@ run_action() (
         endpoint) set_endpoint; show_connection ;;
         panel-on) configure_panel on ;;
         panel-off) configure_panel off ;;
+        panel-public) configure_panel public ;;
+        panel-local) configure_panel local ;;
         panel) panel_status ;;
         start|restart|stop|status|enable|disable) service_action "$action" ;;
         log) if [ "$init" = systemd ]; then journalctl -u frps -n 60 --no-pager; else tail -n 60 "$base/frps.log"; fi ;;
@@ -464,13 +508,20 @@ menu() {
             managed)
                 if running; then state=运行中; else state=已停止; fi
                 dashboard=$(config_value webServer.port)
-                if [ "${dashboard:-0}" = 0 ]; then panel_label=关闭; else panel_label="本机端口 $dashboard"; fi
+                if [ "${dashboard:-0}" = 0 ]; then
+                    panel_label=关闭
+                elif [ "$(config_value webServer.addr)" = '"0.0.0.0"' ]; then
+                    panel_label="公网 IPv4 端口 $dashboard"
+                else
+                    panel_label="监听端口 $dashboard"
+                fi
                 printf '\nFRPS 管理 · %s · 网页面板 %s\n' "$state" "$panel_label"
                 printf '%s\n' '  1. 服务状态       2. 启动              3. 停止' \
                     '  4. 重启           5. 最近日志          6. 验证配置' \
                     '  7. 查看连接信息   8. 设置公网地址      9. 检查网页面板' \
                     ' 10. 启用网页面板  11. 关闭网页面板     12. 设置开机自启' \
-                    ' 13. 取消开机自启  14. 保留配置重装     15. 备份并卸载' '  0. 退出'
+                    ' 13. 取消开机自启  14. 保留配置重装     15. 备份并卸载' \
+                    ' 16. 切换公网访问  17. 切回本机监听' '  0. 退出'
                 printf '请选择 [0] ' >&2
                 IFS= read -r answer || return 0
                 case "${answer:-0}" in
@@ -479,6 +530,7 @@ menu() {
                     7) action=info ;; 8) action=endpoint ;; 9) action=panel ;;
                     10) action=panel-on ;; 11) action=panel-off ;; 12) action=enable ;;
                     13) action=disable ;; 14) action=reinstall ;; 15) action=uninstall ;;
+                    16) action=panel-public ;; 17) action=panel-local ;;
                     0) return 0 ;; *) echo "无效选项"; continue ;;
                 esac ;;
         esac

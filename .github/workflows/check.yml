@@ -28,6 +28,17 @@ jobs:
           grep -Fq '面板已响应（HTTP 401）' "$output"
           curl -fsS -u admin:fixture-dashboard-password http://127.0.0.1:17500/api/serverinfo | jq -e '.bindPort == 17000'
           curl -fsSL -u admin:fixture-dashboard-password http://127.0.0.1:17500/ | grep -qi '<html'
+          ip=$(hostname -I | awk '{print $1}')
+          test -n "$ip"
+          printf 'yes\nyes\n' | sudo frp panel-public > "$output"
+          grep -Fq 'http://frps.example.test:17500' "$output"
+          sudo frp info > "$output"
+          grep -Fq '公网 IPv4 面板  http://frps.example.test:17500' "$output"
+          curl --noproxy '*' -fsS -u admin:fixture-dashboard-password "http://$ip:17500/api/serverinfo" | jq -e '.bindPort == 17000'
+          printf 'yes\n' | sudo frp panel-local > "$output"
+          grep -Fq '服务器本机面板  http://127.0.0.1:17500' "$output"
+          if curl --noproxy '*' -s --connect-timeout 2 -o /dev/null "http://$ip:17500/"; then exit 1; fi
+          curl -fsS -u admin:fixture-dashboard-password http://127.0.0.1:17500/api/serverinfo | jq -e '.bindPort == 17000'
           sudo frp verify
           sudo frp status
           sudo frp stop
