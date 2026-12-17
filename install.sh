@@ -489,7 +489,7 @@ configure_panel() (
 run_action() (
     action=$1
     case "$action" in
-        install|reinstall|uninstall|endpoint|panel-on|panel-off|panel-public|panel-local)
+        install|reinstall|uninstall|endpoint|https|panel-on|panel-off|panel-public|panel-local)
             has flock || die "需要 flock（util-linux）"
             exec 9>/run/frps-manager.lock
             flock -n 9 || die "已有 FRPS 管理任务进行中"
