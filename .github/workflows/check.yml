@@ -5,6 +5,7 @@ permissions:
 jobs:
   install:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-22.04, ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
@@ -25,7 +26,8 @@ jobs:
           sudo frp panel | grep -Fq '网页面板：关闭'
           printf '17500\nadmin\nfixture-dashboard-password\nyes\n' | sudo frp panel-on > "$output"
           grep -Fq '面板已响应（HTTP 401）' "$output"
-          [ "$(curl -s -u admin:fixture-dashboard-password -o /dev/null -w '%{http_code}' http://127.0.0.1:17500/)" = 200 ]
+          curl -fsS -u admin:fixture-dashboard-password http://127.0.0.1:17500/api/serverinfo | jq -e '.bindPort == 17000'
+          curl -fsSL -u admin:fixture-dashboard-password http://127.0.0.1:17500/ | grep -qi '<html'
           sudo frp verify
           sudo frp status
           sudo frp stop
