@@ -54,7 +54,7 @@ port() {
     while :; do
         ask "$1" "$2"
         case "$answer" in
-            0) [ "$2" = 0 ] && return 0 ;;
+            0) { [ "$2" = 0 ] || [ "${3:-}" = optional ]; } && return 0 ;;
             ''|0*|*[!0-9]*|??????*) ;;
             *)
                 if [ "$answer" -le 65535 ]; then
@@ -134,7 +134,8 @@ show_connection() {
     if [ "${dashboard:-0}" != 0 ]; then
         printf '管理面板       http://127.0.0.1:%s（服务器本机）\n' "$dashboard"
         printf '面板用户名     %s\n面板密码       %s\n' "$(config_value webServer.user)" "$(config_value webServer.password)"
-        printf '本机浏览器访问前，在本机运行 ssh -N -L %s:127.0.0.1:%s %s@%s\n' "$dashboard" "$dashboard" "${SUDO_USER:-root}" "$host"
+        printf '在自己的电脑运行 ssh -N -L %s:127.0.0.1:%s %s@%s\n' "$dashboard" "$dashboard" "${SUDO_USER:-root}" "$authority"
+        printf '建立转发后，在自己的浏览器打开 http://127.0.0.1:%s\n' "$dashboard"
     else
         printf '管理面板       已关闭\n'
     fi
@@ -152,7 +153,7 @@ configure() {
     port "HTTPS 透传端口，0 关闭" 0
     https=$answer
     public=$used
-    port "本机面板端口，0 关闭" 0
+    port "本机面板端口，0 关闭" 7500 optional
     panel=$answer
     if [ "$panel" != 0 ]; then
         ask "面板用户名" admin
@@ -346,37 +347,81 @@ uninstall_server() {
     printf '已卸载。配置和凭据备份在 %s\n' "$saved_dir"
 }
 
-main() {
-    probe
-    action=${1:-}
-    [ "$action" != probe ] || return 0
-    [ "$kernel" = Linux ] && [ "$arch" != unsupported ] || die "暂不支持此系统或架构"
-    [ "$init" != unknown ] || die "需要运行中的 systemd 或 OpenRC"
-    [ "$(id -u)" = 0 ] || die "请使用 root 或 sudo 执行"
-    detect
-    if [ "$detected" = external ]; then
-        die "检测到其他来源的 FRP 或不完整的旧安装。请先核对原服务、进程和目录，当前资料已保留"
+panel_status() {
+    dashboard=$(config_value webServer.port)
+    if [ "${dashboard:-0}" = 0 ]; then
+        echo "网页面板：关闭"
+        return
     fi
-    if [ "$detected" = fresh ]; then
-        case "$action" in ''|install) action=install ;; *) die "未检测到本工具管理的 FRPS" ;; esac
-    elif [ "$action" = install ]; then
-        action=
-    fi
-    if [ -z "$action" ]; then
-        echo "FRPS 管理 | 1 启动  2 停止  3 重启  4 状态  5 日志"
-        echo "6 开机自启  7 取消自启  8 连接地址和凭据  9 验证配置"
-        echo "10 保留配置重装  11 卸载并备份  12 设置公网地址  0 退出"
-        ask "请选择" 4
-        case "$answer" in
-            1) action=start ;; 2) action=stop ;; 3) action=restart ;;
-            4) action=status ;; 5) action=log ;; 6) action=enable ;;
-            7) action=disable ;; 8) action=info ;; 9) action=verify ;;
-            10) action=reinstall ;; 11) action=uninstall ;; 12) action=endpoint ;;
-            0) return 0 ;;
+    printf '网页面板：http://127.0.0.1:%s\n' "$dashboard"
+    if ! running; then
+        echo "FRPS 未运行，请先启动服务"
+    elif has curl; then
+        code=$(curl -s -o /dev/null -w '%{http_code}' --noproxy '*' --max-time 3 "http://127.0.0.1:$dashboard/" || :)
+        case "$code" in
+            200|301|302|401|403) echo "面板已响应（HTTP $code）" ;;
+            *) echo "面板未正常响应，请查看服务日志" ;;
         esac
     fi
+    echo "通过 SSH 本地转发访问，连接信息见「查看连接信息」"
+}
+
+configure_panel() (
+    mode=$1
+    old_port=$(config_value webServer.port)
+    case "$mode:${old_port:-0}" in
+        on:0|off:[1-9]*) ;;
+        on:*) echo "网页面板已配置"; panel_status; return ;;
+        off:0) echo "网页面板已经关闭"; return ;;
+    esac
+    if awk '/^[[:space:]]*\[\[?[[:space:]]*["\047]?webServer(["\047]|[[:space:].\]])/ ||
+            /^[[:space:]]*webServer[[:space:]]*=/ { found=1 } END { exit !found }' "$cfg"; then
+        die "当前配置使用了独立的 webServer 表，请手动编辑 $cfg 后验证，文件已保留"
+    fi
+    candidate=$(mktemp "$base/.frps-panel.XXXXXXXX")
+    trap 'rm -f "$candidate"' EXIT
+    if [ "$mode" = on ]; then
+        used="$(config_value bindPort) $(config_value vhostHTTPPort) $(config_value vhostHTTPSPort)"
+        port "本机面板端口" 7500
+        panel=$answer
+        [ "$panel" != 0 ] || return 0
+        ask "面板用户名" admin
+        user=$answer
+        secret "面板密码"
+        password=$answer
+        printf 'webServer.addr = "127.0.0.1"\nwebServer.port = %s\n' "$panel" >> "$candidate"
+        printf 'webServer.user = "%s"\nwebServer.password = "%s"\n' "$(quote "$user")" "$(quote "$password")" >> "$candidate"
+    else
+        ask "关闭网页面板？输入 yes 确认" n
+        [ "$answer" = yes ] || return 0
+    fi
+    awk '!/^[[:space:]]*webServer[[:space:]]*\./' "$cfg" >> "$candidate"
+    "$base/frps" verify -c "$candidate" || die "新面板配置校验失败，现有配置已保留"
+    backup=$(mktemp "$base/frps.toml.before-panel.XXXXXXXX")
+    cp -p "$cfg" "$backup"
+    was_running=no
+    if running; then
+        ask "应用面板设置将短暂重启 FRPS，输入 yes 确认" n
+        [ "$answer" = yes ] || return 0
+        was_running=yes
+    fi
+    mv -f "$candidate" "$cfg"
+    if [ "$was_running" = yes ] && { ! service_action restart || ! sleep 2 || ! running; }; then
+        cp -p "$backup" "$candidate"
+        mv -f "$candidate" "$cfg"
+        if service_action restart && sleep 2 && running; then
+            die "面板配置启动失败，已恢复原配置和服务"
+        fi
+        die "已恢复原配置，服务未恢复，请查看日志"
+    fi
+    panel_status
+    printf '原配置备份：%s\n' "$backup"
+)
+
+run_action() (
+    action=$1
     case "$action" in
-        install|reinstall|uninstall|endpoint)
+        install|reinstall|uninstall|endpoint|panel-on|panel-off)
             has flock || die "需要 flock（util-linux）"
             exec 9>/run/frps-manager.lock
             flock -n 9 || die "已有 FRPS 管理任务进行中"
@@ -392,11 +437,80 @@ main() {
         reinstall) reinstall_server ;;
         uninstall) uninstall_server ;;
         endpoint) set_endpoint; show_connection ;;
+        panel-on) configure_panel on ;;
+        panel-off) configure_panel off ;;
+        panel) panel_status ;;
         start|restart|stop|status|enable|disable) service_action "$action" ;;
-        log) if [ "$init" = systemd ]; then journalctl -u frps -n 60 -f; else tail -n 60 -f "$base/frps.log"; fi ;;
+        log) if [ "$init" = systemd ]; then journalctl -u frps -n 60 --no-pager; else tail -n 60 "$base/frps.log"; fi ;;
         info) show_connection ;;
         verify) "$base/frps" verify -c "$cfg" ;;
         *) die "未知命令，执行 frp 打开菜单" ;;
     esac
+)
+
+menu() {
+    while :; do
+        detect
+        case "$detected" in
+            fresh)
+                printf '\nFRPS 管理 · 尚未安装\n  1. 安装 FRPS\n  0. 退出\n'
+                printf '请选择 [0] ' >&2
+                IFS= read -r answer || return 0
+                case "${answer:-0}" in 1) action=install ;; 0) return 0 ;; *) echo "无效选项"; continue ;; esac
+                ;;
+            external)
+                echo "检测到其他来源的 FRP 或不完整的旧安装，请先核对原服务、进程和目录"
+                return 1 ;;
+            managed)
+                if running; then state=运行中; else state=已停止; fi
+                dashboard=$(config_value webServer.port)
+                if [ "${dashboard:-0}" = 0 ]; then panel_label=关闭; else panel_label="本机端口 $dashboard"; fi
+                printf '\nFRPS 管理 · %s · 网页面板 %s\n' "$state" "$panel_label"
+                printf '%s\n' '  1. 服务状态       2. 启动              3. 停止' \
+                    '  4. 重启           5. 最近日志          6. 验证配置' \
+                    '  7. 查看连接信息   8. 设置公网地址      9. 检查网页面板' \
+                    ' 10. 启用网页面板  11. 关闭网页面板     12. 设置开机自启' \
+                    ' 13. 取消开机自启  14. 保留配置重装     15. 备份并卸载' '  0. 退出'
+                printf '请选择 [0] ' >&2
+                IFS= read -r answer || return 0
+                case "${answer:-0}" in
+                    1) action=status ;; 2) action=start ;; 3) action=stop ;;
+                    4) action=restart ;; 5) action=log ;; 6) action=verify ;;
+                    7) action=info ;; 8) action=endpoint ;; 9) action=panel ;;
+                    10) action=panel-on ;; 11) action=panel-off ;; 12) action=enable ;;
+                    13) action=disable ;; 14) action=reinstall ;; 15) action=uninstall ;;
+                    0) return 0 ;; *) echo "无效选项"; continue ;;
+                esac ;;
+        esac
+        set +e
+        run_action_strict "$action"
+        result=$?
+        set -e
+        if [ "$result" -ne 0 ]; then printf '操作结束，退出码 %s\n' "$result" >&2; fi
+    done
+}
+
+run_action_strict() (
+    set -e
+    run_action "$1"
+)
+
+main() {
+    probe
+    action=${1:-}
+    [ "$action" != probe ] || return 0
+    [ "$kernel" = Linux ] && [ "$arch" != unsupported ] || die "暂不支持此系统或架构"
+    [ "$init" != unknown ] || die "需要运行中的 systemd 或 OpenRC"
+    [ "$(id -u)" = 0 ] || die "请使用 root 或 sudo 执行"
+    detect
+    if [ "$detected" = external ]; then
+        die "检测到其他来源的 FRP 或不完整的旧安装。请先核对原服务、进程和目录，当前资料已保留"
+    fi
+    if [ "$detected" = fresh ]; then
+        case "$action" in ''|install) action=install ;; menu) ;; *) die "未检测到本工具管理的 FRPS" ;; esac
+    elif [ "$action" = install ]; then
+        action=menu
+    fi
+    case "$action" in ''|menu) menu ;; *) run_action "$action" ;; esac
 }
 main "$@"

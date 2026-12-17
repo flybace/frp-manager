@@ -18,6 +18,14 @@ jobs:
           grep -Fq 'frps.example.test:17000' "$output"
           grep -Fq 'fixture-only-token' "$output"
           grep -Fq 'http://127.0.0.1:17500' "$output"
+          printf '9\n6\n0\n' | sudo frp > "$output"
+          grep -Fq '面板已响应（HTTP 401）' "$output"
+          [ "$(grep -c '^FRPS 管理 ·' "$output")" -eq 3 ]
+          printf 'yes\nyes\n' | sudo frp panel-off
+          sudo frp panel | grep -Fq '网页面板：关闭'
+          printf '17500\nadmin\nfixture-dashboard-password\nyes\n' | sudo frp panel-on > "$output"
+          grep -Fq '面板已响应（HTTP 401）' "$output"
+          [ "$(curl -s -u admin:fixture-dashboard-password -o /dev/null -w '%{http_code}' http://127.0.0.1:17500/)" = 200 ]
           sudo frp verify
           sudo frp status
           sudo frp stop

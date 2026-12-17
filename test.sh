@@ -9,6 +9,11 @@ platform aarch64
 [ "$arch" = arm64 ]
 platform i686
 [ "$arch" = unsupported ]
+used=
+port "面板端口" 7500 optional <<'INPUT'
+0
+INPUT
+[ "$answer" = 0 ]
 configure "$tmp/test.toml" <<'INPUT'
 99999
 17181
