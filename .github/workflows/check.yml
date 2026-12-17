@@ -12,7 +12,12 @@ jobs:
       - uses: actions/checkout@v4
       - run: sh test.sh
       - run: |
-          printf '17000\n\n\n\n\n\ny\n' | sudo sh install.sh install
+          output=$(mktemp)
+          trap 'rm -f "$output"' EXIT
+          printf 'frps.example.test\n17000\nfixture-only-token\n\n\n17500\nadmin\nfixture-dashboard-password\ny\n' | sudo sh install.sh install > "$output"
+          grep -Fq 'frps.example.test:17000' "$output"
+          grep -Fq 'fixture-only-token' "$output"
+          grep -Fq 'http://127.0.0.1:17500' "$output"
           sudo frp verify
           sudo frp status
           sudo frp stop
@@ -22,4 +27,15 @@ jobs:
           sudo systemctl is-enabled frps
           if sudo sh install.sh install </dev/null; then exit 1; fi
           sudo frp status
-          sudo frp stop
+          before=$(sudo sha256sum /opt/frps-manager/frps.toml)
+          printf 'yes\n' | sudo sh install.sh reinstall > "$output"
+          [ "$before" = "$(sudo sha256sum /opt/frps-manager/frps.toml)" ]
+          sudo systemctl is-active frps
+          sudo systemctl is-enabled frps
+          printf 'no\n' | sudo frp uninstall
+          sudo systemctl is-active frps
+          printf 'yes\n' | sudo frp uninstall
+          test ! -e /opt/frps-manager
+          test ! -e /etc/systemd/system/frps.service
+          test ! -e /usr/local/bin/frp
+          sudo sh -c 'test -f /opt/frps-manager.uninstalled.*/data/frps.toml'

@@ -38,7 +38,7 @@ probe() {
     done
     echo "系统 ${os:-$kernel} | CPU $machine → $arch | 服务 $init | 包管理 $pkg"
     missing=
-    for p in tar gzip sha256sum od tr awk; do
+    for p in tar gzip sha256sum od tr awk flock; do
         has "$p" || missing="$missing $p"
     done
     if ! has curl && ! has wget; then missing="$missing curl"; fi
@@ -97,6 +97,50 @@ secret() {
 }
 quote() { printf '%s' "$1" | sed 's/\\/\\\\/g;s/"/\\"/g'; }
 
+set_endpoint() {
+    suggested=${SSH_CONNECTION:-}
+    set -- $suggested
+    suggested=${3:-}
+    ask "供 FRPC 使用的服务器公网 IP 或域名（请核对）" "$suggested"
+    case "$answer" in
+        ''|-*|*[!a-zA-Z0-9.:-]*) die "请输入有效的服务器 IP 或域名" ;;
+    esac
+    printf '%s\n' "$answer" > "$base/endpoint"
+}
+
+config_value() {
+    awk -v key="$1" '
+        { i = index($0, "="); if (!i) next
+          lhs = substr($0, 1, i - 1); gsub(/^[[:space:]]+|[[:space:]]+$/, "", lhs)
+          if (lhs == key) { out = substr($0, i + 1); sub(/^[[:space:]]+/, "", out); print out; exit } }
+    ' "$cfg"
+}
+
+show_connection() {
+    host=
+    if [ -s "$base/endpoint" ]; then IFS= read -r host < "$base/endpoint"; fi
+    host=${host:-<服务器公网IP或域名>}
+    authority=$host
+    case "$host" in *:*) authority="[$host]" ;; esac
+    p=$(config_value bindPort)
+    auth=$(config_value auth.token)
+    printf '\nFRPC 连接地址  %s:%s\n' "$authority" "${p:-7000}"
+    printf '客户端 Token   %s\n' "${auth:-未找到（检查 frps.toml）}"
+    hp=$(config_value vhostHTTPPort)
+    sp=$(config_value vhostHTTPSPort)
+    [ "${hp:-0}" = 0 ] || printf 'HTTP 反代入口   http://%s:%s（按 FRPC 配置的域名访问）\n' "$authority" "$hp"
+    [ "${sp:-0}" = 0 ] || printf 'HTTPS 反代入口  https://%s:%s（按 FRPC 配置的域名访问）\n' "$authority" "$sp"
+    dashboard=$(config_value webServer.port)
+    if [ "${dashboard:-0}" != 0 ]; then
+        printf '管理面板       http://127.0.0.1:%s（服务器本机）\n' "$dashboard"
+        printf '面板用户名     %s\n面板密码       %s\n' "$(config_value webServer.user)" "$(config_value webServer.password)"
+        printf '本机浏览器访问前，在本机运行 ssh -N -L %s:127.0.0.1:%s %s@%s\n' "$dashboard" "$dashboard" "${SUDO_USER:-root}" "$host"
+    else
+        printf '管理面板       已关闭\n'
+    fi
+    printf '配置文件       %s\n管理命令       frp\n' "$cfg"
+}
+
 configure() {
     used=
     port "FRPC 连接端口" 7000
@@ -128,12 +172,12 @@ configure() {
 
 service_action() {
     if [ "$init" = systemd ]; then
-        systemctl "$1" frps.service --no-pager
+        systemctl "$1" frps.service --no-pager 9>&-
     else
         case "$1" in
-            enable) rc-update add frps default ;;
-            disable) rc-update del frps default ;;
-            *) rc-service frps "$1" ;;
+            enable) rc-update add frps default 9>&- ;;
+            disable) rc-update del frps default 9>&- ;;
+            *) rc-service frps "$1" 9>&- ;;
         esac
     fi
 }
@@ -143,6 +187,53 @@ running() {
     else
         rc-service frps status >/dev/null
     fi
+}
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+managed() {
+    [ -f "$cfg" ] && [ ! -L "$base" ] && [ ! -L "$cfg" ] &&
+        [ -x "$base/frps" ] && [ ! -L "$base/frps" ] &&
+        [ -f "$unit" ] && [ ! -L "$unit" ] &&
+        [ -f "$cli" ] && [ ! -L "$cli" ] &&
+        grep -Fqx 'base=/opt/frps-manager' "$cli" &&
+        if [ "$init" = systemd ]; then
+            grep -Fqx "ExecStart=$base/frps -c $cfg" "$unit" &&
+                [ "$(systemctl show -p FragmentPath --value frps.service)" = "$unit" ]
+        else
+            grep -Fqx "command=$base/frps" "$unit"
+        fi
+}
+
+detect() {
+    detected=fresh
+    if managed; then detected=managed; return; fi
+    for file in "$base" "$cli" "$unit" /etc/init.d/frps /etc/frp/frps.toml /etc/frp/frps.ini \
+        /usr/lib/systemd/system/frps.service /lib/systemd/system/frps.service; do
+        if exists "$file"; then detected=external; return; fi
+    done
+    if has frp || has frps ||
+        { has pgrep && pgrep -x frps >/dev/null 2>&1; } ||
+        { [ "$init" = systemd ] && [ "$(systemctl show -p LoadState --value frps.service 2>/dev/null || :)" = loaded ]; } ||
+        { has docker && docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | grep -Ei '(^|[ /_-])frps?([:/ _-]|$)' >/dev/null; }; then
+        detected=external
+    fi
+}
+
+download_binary() {
+    dir=frp_${version}_linux_$arch
+    url=https://github.com/fatedier/frp/releases/download/v$version/$dir.tar.gz
+    archive=$1/core.tar.gz
+    echo "下载官方 FRPS $version ($arch)"
+    if has curl; then
+        curl -fL --retry 2 --connect-timeout 15 "$url" -o "$archive" || return 1
+    else
+        wget -O "$archive" "$url" || return 1
+    fi
+    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c - || return 1
+    tar -xzf "$archive" -C "$1" "$dir/frps" || return 1
+    mv "$1/$dir/frps" "$1/frps.new" || return 1
+    rmdir "$1/$dir" || return 1
+    rm "$archive" || return 1
+    chmod 700 "$1/frps.new"
 }
 write_unit() {
     if [ "$init" = systemd ]; then
@@ -176,33 +267,19 @@ rollback() {
 install_server() {
     [ -z "$missing" ] || die "请先用 $pkg 补齐上述依赖"
     [ -f "$0" ] || die "请先下载 install.sh 再执行"
-    for file in "$base" "$cli" "$unit" /etc/init.d/frps /usr/lib/systemd/system/frps.service /lib/systemd/system/frps.service; do
-        if [ -e "$file" ] || [ -L "$file" ]; then die "已有 $file，停止安装"; fi
-    done
-    if has frp || has frps; then die "已有 frp 或 frps 命令，停止安装"; fi
+    detect
+    [ "$detected" = fresh ] || die "检测到已有 FRP 安装，请运行管理菜单检查状态"
     (umask 022; mkdir -p /opt /usr/local/bin)
     registered=no
     copied=no
     mkdir "$base"
     trap rollback EXIT
+    set_endpoint
     configure "$cfg"
     ask "开机自启？(y/n)" y
     auto=$answer
-    dir=frp_${version}_linux_$arch
-    url=https://github.com/fatedier/frp/releases/download/v$version/$dir.tar.gz
-    archive=$base/core.tar.gz
-    echo "下载官方 FRPS $version ($arch)"
-    if has curl; then
-        curl -fL --retry 2 --connect-timeout 15 "$url" -o "$archive"
-    else
-        wget -O "$archive" "$url"
-    fi
-    printf '%s  %s\n' "$digest" "$archive" | sha256sum -c - || die "下载校验失败"
-    tar -xzf "$archive" -C "$base" "$dir/frps"
-    mv "$base/$dir/frps" "$base/frps"
-    rmdir "$base/$dir"
-    rm "$archive"
-    chmod 700 "$base/frps"
+    download_binary "$base" || die "官方安装包下载或校验失败"
+    mv "$base/frps.new" "$base/frps"
     "$base/frps" verify -c "$cfg"
     copied=yes
     cp "$0" "$cli"
@@ -216,6 +293,57 @@ install_server() {
     trap - EXIT
     echo "FRPS 已启动。管理命令 frp，查看凭据 frp info"
     echo "请核对防火墙和云安全组 TCP 端口 $public（面板 $panel 仅本机，无需放行）"
+    show_connection
+}
+
+reinstall_server() {
+    [ -z "$missing" ] || die "缺少工具：$missing"
+    [ -f "$0" ] || die "请先下载 install.sh 再执行"
+    ask "短暂停机并重装，保留配置、端口和 Token？输入 yes 确认" n
+    [ "$answer" = yes ] || return 0
+    saved_dir=$(mktemp -d "$base.reinstall.XXXXXXXX")
+    cp -p "$base/frps" "$saved_dir/frps.previous"
+    cp -p "$cli" "$saved_dir/frp.previous"
+    cp -p "$cfg" "$saved_dir/frps.toml"
+    cp -p "$0" "$saved_dir/frp.new"
+    chmod 755 "$saved_dir/frp.new"
+    download_binary "$saved_dir" || die "下载失败，当前服务未改动。备份：$saved_dir"
+    "$saved_dir/frps.new" verify -c "$cfg" || die "新版无法读取现有配置。备份：$saved_dir"
+    was_running=no
+    if running; then
+        was_running=yes
+        service_action stop || die "旧服务停止失败，已取消重装"
+    fi
+    if ! mv -f "$saved_dir/frps.new" "$base/frps" ||
+        ! install -m 755 "$saved_dir/frp.new" "$cli" ||
+        { [ "$was_running" = yes ] && { ! service_action start || ! sleep 2 || ! running; }; }; then
+        if [ "$was_running" = yes ]; then service_action stop || die "新版未能停止，请保留备份并检查：$saved_dir"; fi
+        cp -p "$saved_dir/frps.previous" "$base/frps"
+        cp -p "$saved_dir/frp.previous" "$cli"
+        if [ "$was_running" = yes ]; then service_action start; fi
+        die "重装失败，已恢复旧文件。备份：$saved_dir"
+    fi
+    printf '重装完成，旧文件备份在 %s\n' "$saved_dir"
+    show_connection
+}
+
+uninstall_server() {
+    ask "停止并卸载本工具管理的 FRPS，归档配置和 Token？输入 yes 确认" n
+    [ "$answer" = yes ] || return 0
+    saved_dir=$(mktemp -d "$base.uninstalled.XXXXXXXX")
+    cp -a "$base" "$saved_dir/data"
+    cp -p "$cli" "$unit" "$saved_dir/"
+    cmp "$cfg" "$saved_dir/data/frps.toml" || die "备份校验失败"
+    if running; then service_action stop || die "停止失败，已保留原安装"; fi
+    if [ "$init" = systemd ]; then
+        if systemctl is-enabled --quiet frps.service; then service_action disable || die "关闭自启失败，已保留原安装"; fi
+    elif [ -L /etc/runlevels/default/frps ]; then
+        service_action disable || die "关闭自启失败，已保留原安装"
+    fi
+    mv "$base" "$saved_dir/original"
+    rm -f "$unit" "$cli"
+    if [ "$init" = systemd ]; then systemctl daemon-reload; fi
+    printf '已卸载。配置和凭据备份在 %s\n' "$saved_dir"
 }
 
 main() {
@@ -225,24 +353,48 @@ main() {
     [ "$kernel" = Linux ] && [ "$arch" != unsupported ] || die "暂不支持此系统或架构"
     [ "$init" != unknown ] || die "需要运行中的 systemd 或 OpenRC"
     [ "$(id -u)" = 0 ] || die "请使用 root 或 sudo 执行"
-    if [ -z "$action" ] && [ ! -f "$cfg" ]; then action=install; fi
-    if [ "$action" = install ]; then install_server; return; fi
-    [ -f "$cfg" ] && [ -f "$unit" ] || die "找不到本工具的安装记录"
+    detect
+    if [ "$detected" = external ]; then
+        die "检测到其他来源的 FRP 或不完整的旧安装。请先核对原服务、进程和目录，当前资料已保留"
+    fi
+    if [ "$detected" = fresh ]; then
+        case "$action" in ''|install) action=install ;; *) die "未检测到本工具管理的 FRPS" ;; esac
+    elif [ "$action" = install ]; then
+        action=
+    fi
     if [ -z "$action" ]; then
         echo "FRPS 管理 | 1 启动  2 停止  3 重启  4 状态  5 日志"
-        echo "6 开机自启  7 取消自启  8 显示配置和密码  9 验证配置  0 退出"
+        echo "6 开机自启  7 取消自启  8 连接地址和凭据  9 验证配置"
+        echo "10 保留配置重装  11 卸载并备份  12 设置公网地址  0 退出"
         ask "请选择" 4
         case "$answer" in
             1) action=start ;; 2) action=stop ;; 3) action=restart ;;
             4) action=status ;; 5) action=log ;; 6) action=enable ;;
             7) action=disable ;; 8) action=info ;; 9) action=verify ;;
+            10) action=reinstall ;; 11) action=uninstall ;; 12) action=endpoint ;;
             0) return 0 ;;
         esac
     fi
     case "$action" in
+        install|reinstall|uninstall|endpoint)
+            has flock || die "需要 flock（util-linux）"
+            exec 9>/run/frps-manager.lock
+            flock -n 9 || die "已有 FRPS 管理任务进行中"
+            detect
+            if [ "$action" = install ]; then
+                [ "$detected" = fresh ] || die "检测到已有 FRP，已取消安装"
+            else
+                [ "$detected" = managed ] || die "受管安装状态已变化，已取消"
+            fi ;;
+    esac
+    case "$action" in
+        install) install_server ;;
+        reinstall) reinstall_server ;;
+        uninstall) uninstall_server ;;
+        endpoint) set_endpoint; show_connection ;;
         start|restart|stop|status|enable|disable) service_action "$action" ;;
         log) if [ "$init" = systemd ]; then journalctl -u frps -n 60 -f; else tail -n 60 -f "$base/frps.log"; fi ;;
-        info) cat "$cfg" ;;
+        info) show_connection ;;
         verify) "$base/frps" verify -c "$cfg" ;;
         *) die "未知命令，执行 frp 打开菜单" ;;
     esac
