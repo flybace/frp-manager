@@ -35,7 +35,8 @@ jobs:
           sleep 2
           sudo systemctl is-active frps
           sudo systemctl is-enabled frps
-          if sudo sh install.sh install </dev/null; then exit 1; fi
+          printf '0\n' | sudo sh install.sh install > "$output"
+          grep -Fq 'FRPS 管理 · 运行中' "$output"
           sudo frp status
           before=$(sudo sha256sum /opt/frps-manager/frps.toml)
           printf 'yes\n' | sudo sh install.sh reinstall > "$output"
