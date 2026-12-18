@@ -2,6 +2,7 @@
 set -eu
 umask 077
 version=0.72.1
+manager_version=2026.12.18.1
 base=/opt/frps-manager
 cfg=$base/frps.toml
 cli=/usr/local/bin/frp
@@ -36,7 +37,7 @@ probe() {
     for p in apk apt-get dnf yum zypper pacman opkg; do
         if has "$p"; then pkg=$p; break; fi
     done
-    echo "系统 ${os:-$kernel} | CPU $machine → $arch | 服务 $init | 包管理 $pkg"
+    echo "FRPS 管理器 $manager_version | 系统 ${os:-$kernel} | CPU $machine → $arch | 服务 $init | 包管理 $pkg"
     missing=
     for p in tar gzip sha256sum od tr awk flock; do
         has "$p" || missing="$missing $p"
@@ -331,6 +332,8 @@ reinstall_server() {
     chmod 755 "$saved_dir/frp.new"
     download_binary "$saved_dir" || die "下载失败，当前服务未改动。备份：$saved_dir"
     "$saved_dir/frps.new" verify -c "$cfg" || die "新版无法读取现有配置。备份：$saved_dir"
+    grep -Fqx 'manager_version=2026.12.18.1' "$saved_dir/frp.new" || die "新管理器版本校验失败，当前服务未改动。备份：$saved_dir"
+    grep -Fqx 'https) configure_https ;;' "$saved_dir/frp.new" || die "新管理器缺少 HTTPS 修复命令，当前服务未改动。备份：$saved_dir"
     was_running=no
     if running; then
         was_running=yes
@@ -345,6 +348,13 @@ reinstall_server() {
         if [ "$was_running" = yes ]; then service_action start; fi
         die "重装失败，已恢复旧文件。备份：$saved_dir"
     fi
+    grep -Fqx 'manager_version=2026.12.18.1' "$cli" || {
+        if [ "$was_running" = yes ]; then service_action stop || :; fi
+        cp -p "$saved_dir/frps.previous" "$base/frps"
+        cp -p "$saved_dir/frp.previous" "$cli"
+        if [ "$was_running" = yes ]; then service_action start || :; fi
+        die "新管理器入口校验失败，已恢复旧文件。备份：$saved_dir"
+    }
     printf '重装完成，旧文件备份在 %s\n' "$saved_dir"
     show_connection
 }
@@ -514,6 +524,7 @@ run_action() (
         start|restart|stop|status|enable|disable) service_action "$action" ;;
         log) if [ "$init" = systemd ]; then journalctl -u frps -n 60 --no-pager; else tail -n 60 "$base/frps.log"; fi ;;
         info) show_connection ;;
+        version) printf 'FRPS 管理器 %s\nFRPS %s\n' "$manager_version" "$version" ;;
         verify) "$base/frps" verify -c "$cfg" ;;
         *) die "未知命令，执行 frp 打开菜单" ;;
     esac
