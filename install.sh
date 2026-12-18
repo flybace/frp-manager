@@ -2,7 +2,7 @@
 set -eu
 umask 077
 version=0.72.1
-manager_version=2026.12.18.1
+manager_version=2026.12.18.2
 base=/opt/frps-manager
 cfg=$base/frps.toml
 cli=/usr/local/bin/frp
@@ -151,13 +151,16 @@ show_connection() {
     p=$(config_value bindPort)
     auth=$(config_value auth.token)
     printf '\nFRPC 连接地址  %s:%s\n' "$authority" "${p:-7000}"
-    printf '客户端 Token   %s\n' "${auth:-未找到（检查 frps.toml）}"
+    if [ "${1:-}" != summary ]; then
+        printf '客户端 Token   %s\n' "${auth:-未找到（检查 frps.toml）}"
+    fi
     hp=$(config_value vhostHTTPPort)
     sp=$(config_value vhostHTTPSPort)
     [ "${hp:-0}" = 0 ] || printf 'HTTP 反代入口   http://%s:%s（按 FRPC 配置的域名访问）\n' "$authority" "$hp"
     [ "${sp:-0}" = 0 ] || printf 'HTTPS 反代入口  https://%s:%s（按 FRPC 配置的域名访问）\n' "$authority" "$sp"
     dashboard=$(config_value webServer.port)
     panel_access
+    [ "${1:-}" != summary ] || return 0
     if [ "${dashboard:-0}" != 0 ]; then
         printf '面板用户名     %s\n面板密码       %s\n' "$(config_value webServer.user)" "$(config_value webServer.password)"
     fi
@@ -319,6 +322,30 @@ install_server() {
     show_connection
 }
 
+update_manager() (
+    [ -f "$0" ] || die "请先下载 install.sh 再执行"
+    if cmp -s "$0" "$cli"; then
+        printf '当前管理命令已是 %s\n' "$manager_version"
+        return
+    fi
+
+    previous=$(mktemp "$base/frp.before-update.XXXXXXXX")
+    cp "$cli" "$previous" || die "备份旧管理命令失败：$previous"
+    staged=$(mktemp "$cli.new.XXXXXXXX")
+    trap 'rm -f "$staged"' EXIT
+    cp "$0" "$staged"
+    chmod 755 "$staged"
+    sh -n "$staged" || die "新版脚本语法校验失败"
+    cmp -s "$0" "$staged" || die "新版脚本内容校验失败"
+    mv -f "$staged" "$cli"
+    cmp -s "$0" "$cli" || die "管理命令校验失败，旧版备份：$previous"
+    printf '已更新 %s 至 %s，旧版备份：%s\n' "$cli" "$manager_version" "$previous"
+    resolved=$(command -v frp || :)
+    if [ "$resolved" != "$cli" ]; then
+        printf '当前 PATH 中 frp 指向 %s，请直接执行 %s 并核对 PATH\n' "${resolved:-未找到}" "$cli" >&2
+    fi
+)
+
 reinstall_server() {
     [ -z "$missing" ] || die "缺少工具：$missing"
     [ -f "$0" ] || die "请先下载 install.sh 再执行"
@@ -338,8 +365,8 @@ reinstall_server() {
     echo "正在下载并校验 FRPS $version"
     download_binary "$saved_dir" || die "下载失败，当前服务未改动。备份：$saved_dir"
     "$saved_dir/frps.new" verify -c "$cfg" || die "新版无法读取现有配置。备份：$saved_dir"
-    grep -Fqx 'manager_version=2026.12.18.1' "$saved_dir/frp.new" || die "新管理器版本校验失败，当前服务未改动。备份：$saved_dir"
-    grep -Fqx 'https) configure_https ;;' "$saved_dir/frp.new" || die "新管理器缺少 HTTPS 修复命令，当前服务未改动。备份：$saved_dir"
+    sh -n "$saved_dir/frp.new" && cmp -s "$0" "$saved_dir/frp.new" ||
+        die "新管理器校验失败，当前服务未改动。备份：$saved_dir"
     was_running=no
     if running; then
         was_running=yes
@@ -355,7 +382,7 @@ reinstall_server() {
         if [ "$was_running" = yes ]; then service_action start; fi
         die "重装失败，已恢复旧文件。备份：$saved_dir"
     fi
-    grep -Fqx 'manager_version=2026.12.18.1' "$cli" || {
+    cmp -s "$saved_dir/frp.new" "$cli" || {
         if [ "$was_running" = yes ]; then service_action stop || :; fi
         cp -p "$saved_dir/frps.previous" "$base/frps"
         cp -p "$saved_dir/frp.previous" "$cli"
@@ -506,7 +533,7 @@ configure_panel() (
 run_action() (
     action=$1
     case "$action" in
-        install|reinstall|uninstall|endpoint|https|panel-on|panel-off|panel-public|panel-local)
+        install|update-manager|reinstall|uninstall|endpoint|https|panel-on|panel-off|panel-public|panel-local)
             has flock || die "需要 flock（util-linux）"
             exec 9>/run/frps-manager.lock
             flock -n 9 || die "已有 FRPS 管理任务进行中"
@@ -519,6 +546,7 @@ run_action() (
     esac
     case "$action" in
         install) install_server ;;
+        update-manager) update_manager ;;
         reinstall) reinstall_server ;;
         uninstall) uninstall_server ;;
         endpoint) set_endpoint; show_connection ;;
@@ -561,6 +589,7 @@ menu() {
                     panel_label="监听端口 $dashboard"
                 fi
                 printf '\nFRPS 管理 · %s · 网页面板 %s\n' "$state" "$panel_label"
+                show_connection summary
                 printf '%s\n' '  1. 服务状态       2. 启动              3. 停止' \
                     '  4. 重启           5. 最近日志          6. 验证配置' \
                     '  7. 查看连接信息   8. 设置公网地址      9. 检查网页面板' \
@@ -605,8 +634,8 @@ main() {
     fi
     if [ "$detected" = fresh ]; then
         case "$action" in ''|install) action=install ;; menu) ;; *) die "未检测到本工具管理的 FRPS" ;; esac
-    elif [ "$action" = install ]; then
-        action=menu
+    elif [ "$action" = install ] || { [ -z "$action" ] && [ "$0" != "$cli" ]; }; then
+        if cmp -s "$0" "$cli"; then action=menu; else action=update-manager; fi
     fi
     case "$action" in ''|menu) menu ;; *) run_action "$action" ;; esac
 }

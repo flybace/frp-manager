@@ -10,6 +10,8 @@ SSH 登录 VPS 后以 root 执行。安装成功后输入 `frp` 打开菜单。
 (f=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/flybace/frp-manager/main/install.sh -o "$f" && sh "$f" install)
 ```
 
+这条命令也适用于装过旧版的服务器：它会备份并替换 `/usr/local/bin/frp`，运行中的 FRPS、配置和自启设置保持原样。然后执行 `hash -r`、`frp version` 和 `frp` 核对版本和菜单。只更新管理命令也可用下载后的 `sh install.sh update-manager`。
+
 也可以从本地脚本运行。root 用户可省略 sudo。
 
 ```sh
@@ -28,11 +30,11 @@ HTTP 和 HTTPS 透传默认关闭。新装时网页面板默认监听服务器�
 
 安装器不会修改防火墙或云安全组。按需放行通信端口、HTTP/HTTPS 和客户端实际申请的 TCP/UDP 映射端口。默认未限制映射端口范围。
 
-直接运行 `frp` 打开菜单，完成一项操作后可继续选择。已安装的实例可选「10. 启用网页面板」，再选「9. 检查网页面板」核对 HTTP 响应。面板设置生效前会备份配置，运行中的服务需要确认重启。
+直接运行 `frp` 打开菜单，顶部显示连接地址、已启用的反代端口和面板地址。Token 和面板密码通过菜单 7 或 `frp info` 查看。已安装的实例可选「10. 启用网页面板」，再选「9. 检查网页面板」核对 HTTP 响应。面板设置生效前会备份配置，运行中的服务需要确认重启。
 
 已有安装如果客户端使用 `type=https`，可在菜单选择「18. 设置 HTTPS 入口」，输入客户端访问的公网 HTTPS 端口（通常为 443）。工具会保留现有 Token 和其他端口，先用 FRPS 校验新配置，再重启服务。也可执行 `frp https` 完成同一操作。完成后用 `frp info` 核对 `HTTPS 反代入口`，用 `frp verify` 核对配置。
 
-运行新版 `sh install.sh reinstall` 可升级旧版管理器，保留原配置、Token、端口和自启设置。重装失败会尝试恢复旧文件。卸载前需确认，配置和凭据保存在 `/opt/frps-manager.uninstalled.*`。系统发现其他来源的 FRP 安装时会停下，保留原服务和文件。
+确需同时重装 FRPS 服务程序时，运行 `sh install.sh reinstall`。它会保留原配置、Token、端口和自启设置。重装失败会尝试恢复旧文件。卸载前需确认，配置和凭据保存在 `/opt/frps-manager.uninstalled.*`。系统发现其他来源的 FRP 安装时会停下，保留原服务和文件。
 
 管理命令为 `frp start|stop|restart|status|log|enable|disable|verify|info|endpoint|https|panel|panel-on|panel-off|panel-public|panel-local|reinstall|uninstall`。info 会明文显示凭据。配置位于 `/opt/frps-manager/frps.toml`，修改后先 verify 再 restart。服务以 root 运行。
 

@@ -11,6 +11,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - run: sh test.sh
       - run: |
           output=$(mktemp)
@@ -45,6 +47,26 @@ jobs:
           sudo frp start
           sleep 2
           sudo systemctl is-active frps
+          sudo systemctl is-enabled frps
+          old=$(mktemp)
+          git show 1b19b9b:install.sh > "$old"
+          sudo install -m 755 "$old" /usr/local/bin/frp
+          printf '0\n' | sudo frp > "$output"
+          grep -Fq '8 显示配置和密码' "$output"
+          before=$(sudo sha256sum /opt/frps-manager/frps.toml /opt/frps-manager/frps /etc/systemd/system/frps.service)
+          pid=$(sudo systemctl show -p MainPID --value frps)
+          sudo sh install.sh install > "$output"
+          grep -Fq '已更新 /usr/local/bin/frp' "$output"
+          sudo sh -c 'cmp "$1" /opt/frps-manager/frp.before-update.*' sh "$old"
+          rm -f "$old"
+          sudo frp version | grep -Fq "$(sed -n 's/^manager_version=//p' install.sh)"
+          printf '0\n' | sudo frp > "$output"
+          grep -Fq '18. 设置 HTTPS 入口' "$output"
+          grep -Fq 'frps.example.test:17000' "$output"
+          grep -Fq 'http://127.0.0.1:17500' "$output"
+          ! grep -Eq 'fixture-only-token|fixture-dashboard-password' "$output"
+          [ "$before" = "$(sudo sha256sum /opt/frps-manager/frps.toml /opt/frps-manager/frps /etc/systemd/system/frps.service)" ]
+          [ "$pid" = "$(sudo systemctl show -p MainPID --value frps)" ]
           sudo systemctl is-enabled frps
           printf '0\n' | sudo sh install.sh install > "$output"
           grep -Fq 'FRPS 管理 · 运行中' "$output"
