@@ -330,11 +330,12 @@ reinstall_server() {
     [ "$answer" = yes ] || return 0
     saved_dir=$(mktemp -d "$base.reinstall.XXXXXXXX")
     echo "已确认升级，备份目录：$saved_dir"
-    cp -p "$base/frps" "$saved_dir/frps.previous"
-    cp -p "$cli" "$saved_dir/frp.previous"
-    cp -p "$cfg" "$saved_dir/frps.toml"
-    cp -p "$0" "$saved_dir/frp.new"
+    cp -p "$base/frps" "$saved_dir/frps.previous" || die "备份 FRPS 二进制失败：$base/frps"
+    cp -p "$cli" "$saved_dir/frp.previous" || die "备份管理命令失败：$cli"
+    cp -p "$cfg" "$saved_dir/frps.toml" || die "备份配置失败：$cfg"
+    cp -p "$0" "$saved_dir/frp.new" || die "备份新管理器失败：$0"
     chmod 755 "$saved_dir/frp.new"
+    echo "正在下载并校验 FRPS $version"
     download_binary "$saved_dir" || die "下载失败，当前服务未改动。备份：$saved_dir"
     "$saved_dir/frps.new" verify -c "$cfg" || die "新版无法读取现有配置。备份：$saved_dir"
     grep -Fqx 'manager_version=2026.12.18.1' "$saved_dir/frp.new" || die "新管理器版本校验失败，当前服务未改动。备份：$saved_dir"
@@ -344,6 +345,7 @@ reinstall_server() {
         was_running=yes
         service_action stop || die "旧服务停止失败，已取消重装"
     fi
+    echo "正在替换 FRPS 和管理入口"
     if ! mv -f "$saved_dir/frps.new" "$base/frps" ||
         ! install -m 755 "$saved_dir/frp.new" "$cli" ||
         { [ "$was_running" = yes ] && { ! service_action start || ! sleep 2 || ! running; }; }; then
