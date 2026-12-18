@@ -322,9 +322,14 @@ install_server() {
 reinstall_server() {
     [ -z "$missing" ] || die "缺少工具：$missing"
     [ -f "$0" ] || die "请先下载 install.sh 再执行"
+    [ "$detected" = managed ] || die "当前不是本工具完整受管安装，检测结果：$detected。配置和文件已保留，请先执行 frp status 核对"
+    for required in "$base/frps" "$cfg" "$cli" "$unit"; do
+        [ -f "$required" ] || die "升级前检查失败，缺少文件：$required。未修改任何文件"
+    done
     ask "短暂停机并重装，保留配置、端口和 Token？输入 yes 确认" n
     [ "$answer" = yes ] || return 0
     saved_dir=$(mktemp -d "$base.reinstall.XXXXXXXX")
+    echo "已确认升级，备份目录：$saved_dir"
     cp -p "$base/frps" "$saved_dir/frps.previous"
     cp -p "$cli" "$saved_dir/frp.previous"
     cp -p "$cfg" "$saved_dir/frps.toml"
